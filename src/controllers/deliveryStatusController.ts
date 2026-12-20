@@ -57,13 +57,29 @@ export const updateDeliveryStatus = async (
       return next(new AppError('Invalid status value', 400));
     }
 
-    const user = (req as Request & { user?: { _id?: unknown; id?: unknown } }).user;
+    const user = (req as Request & { user?: { _id?: unknown; id?: unknown; role?: unknown } }).user;
     const userId = user?._id ?? user?.id;
     const actor = userId
-      ? { type: 'user' as const, id: String(userId) }
+      ? {
+          type: 'user' as const,
+          id: String(userId),
+          // Role gates the completion proof-gate override (issue #381).
+          role: typeof user?.role === 'string' ? user.role : undefined,
+        }
       : { type: 'system' as const };
 
-    const delivery = await deliveryService.updateStatus(id, nextStatus as DeliveryStatus, actor);
+    // Documented override path (issue #381): completing without a verified
+    // on-chain handoff proof requires an admin/enterprise caller passing
+    // `overrideReason`; the service stamps it on the delivery and
+    // audit-logs it. Any other caller/reason combination is rejected there.
+    const rawOverrideReason = req.body?.overrideReason ?? req.body?.completionOverrideReason;
+    if (rawOverrideReason !== undefined && typeof rawOverrideReason !== 'string') {
+      return next(new AppError('overrideReason must be a string', 400));
+    }
+
+    const delivery = await deliveryService.updateStatus(id, nextStatus as DeliveryStatus, actor, {
+      overrideReason: rawOverrideReason,
+    });
 
     sendSuccess(res, delivery, 'Delivery status updated successfully');
   } catch (error) {

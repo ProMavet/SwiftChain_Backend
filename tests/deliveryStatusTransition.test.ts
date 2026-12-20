@@ -13,6 +13,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import Delivery, { DeliveryStatus, IDelivery } from '../src/models/Delivery';
 import Notification, { NotificationStatus } from '../src/models/Notification';
 import NotificationPreference, { NotificationEvent } from '../src/models/NotificationPreference';
+import EventLog from '../src/models/EventLog';
+import EventCorrelation from '../src/models/EventCorrelation';
 import { DeliveryService } from '../src/services/delivery.service';
 import { notificationService } from '../src/services/notificationService';
 import logger from '../src/config/logger';
@@ -66,15 +68,18 @@ describe('DeliveryService.updateStatus', () => {
     notifySpy.mockRestore();
     await Promise.all([
       Delivery.deleteMany({}),
+      EventLog.deleteMany({}),
+      EventCorrelation.deleteMany({}),
       Notification.deleteMany({}),
       NotificationPreference.deleteMany({}),
     ]);
   }); // ── Permitted transitions ─────────────────────────────────────────────
 
   /**
-   * Attach valid proof of delivery to a delivery. Completion transitions
-   * require it (the gate landed upstream with the proof-of-delivery flow),
-   * so tests that walk a delivery to `completed` seed it first.
+   * Attach valid proof of delivery AND a verified on-chain handoff proof
+   * (processed indexer event correlated to the delivery, issue #381).
+   * Completion transitions require both, so tests that walk a delivery to
+   * `completed` seed them first.
    */
   const addProofOfDelivery = async (id: string): Promise<void> => {
     await Delivery.updateOne(
@@ -93,6 +98,26 @@ describe('DeliveryService.updateStatus', () => {
         },
       },
     );
+    const transactionHash = `tx-${new Types.ObjectId().toHexString()}`;
+    const log = await EventLog.create({
+      eventType: 'delivery',
+      transactionHash,
+      ledgerSequence: 100,
+      contractId: 'CCONTRACT381',
+      eventData: {},
+      status: 'processed',
+      processedAt: new Date(),
+    });
+    await EventCorrelation.create({
+      contractId: 'CCONTRACT381',
+      transactionHash,
+      ledgerSequence: 100,
+      eventType: 'delivery',
+      eventLogId: log._id,
+      topic: 'handoff_verified',
+      entityType: 'delivery',
+      entityId: id,
+    });
   };
 
   describe('permitted transitions', () => {

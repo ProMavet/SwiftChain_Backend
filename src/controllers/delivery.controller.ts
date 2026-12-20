@@ -41,7 +41,9 @@ export class DeliveryController {
 
   async getById(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const delivery = await deliveryService.getById(req.params.id);
+      // Detail includes completionVerification (issue #381) so callers can
+      // see whether/why completion is blocked.
+      const delivery = await deliveryService.getDetail(req.params.id);
       sendSuccess(res, delivery, 'Delivery retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
@@ -100,8 +102,9 @@ export class DeliveryController {
 
   async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      // No `status`: status changes go through the state-machine endpoint
+      // only (issue #381) — the service rejects a status field here.
       const input: UpdateDeliveryInput = {
-        status: req.body.status,
         driver: req.body.driver,
         estimatedDistance: req.body.estimatedDistance,
         estimatedDuration: req.body.estimatedDuration,

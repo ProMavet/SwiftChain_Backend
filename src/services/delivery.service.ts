@@ -10,6 +10,9 @@ import env from '../config/env';
 import { notificationService } from './notificationService';
 import { webhookService } from './webhookService';
 import { proofOfDeliveryService } from './proofOfDeliveryService';
+import { completionProofService, CompletionVerification } from './completionProofService';
+import { auditService } from './auditService';
+import { UserRole } from '../interfaces/IUser';
 import { deliveryEventRepository } from '../repositories/DeliveryEventRepository';
 import {
   DeliveryMilestone,
@@ -32,6 +35,28 @@ export interface MilestoneRequester {
   id: string;
   role: string;
 }
+
+/** Caller asking for a status transition; `role` gates the completion override. */
+export interface StatusTransitionActor extends IMilestoneActor {
+  role?: string;
+}
+
+export interface UpdateStatusOptions {
+  /**
+   * Explicit admin/enterprise override reason for completing without a
+   * verified on-chain handoff proof (issue #381). Requires an
+   * admin/enterprise actor; stamped on the delivery and audit-logged.
+   */
+  overrideReason?: string;
+}
+
+/** Delivery detail payload: the delivery plus its completion verification. */
+export type DeliveryDetail = Record<string, unknown> & {
+  completionVerification: CompletionVerification;
+};
+
+/** Roles allowed to override the completion proof gate (issue #381). */
+const COMPLETION_OVERRIDE_ROLES: readonly string[] = [UserRole.ADMIN, UserRole.ENTERPRISE];
 
 export interface CreateDeliveryInput {
   trackingNumber: string;
@@ -57,7 +82,9 @@ export interface CreateDeliveryInput {
 }
 
 export interface UpdateDeliveryInput {
-  status?: DeliveryStatus;
+  // NOTE: no `status` here on purpose (issue #381). Status only changes
+  // through `updateStatus` — the state machine with the completion
+  // proof gate. `update()` rejects a runtime `status` field outright.
   driver?: string;
   estimatedDistance?: number;
   estimatedDuration?: number;
@@ -280,6 +307,17 @@ export class DeliveryService {
     return delivery;
   }
 
+  /**
+   * Delivery detail for API callers: the delivery document plus its
+   * `completionVerification` status (issue #381), so callers can see
+   * whether completion is blocked and why before attempting it.
+   */
+  async getDetail(id: string): Promise<DeliveryDetail> {
+    const delivery = await this.getById(id);
+    const completionVerification = await completionProofService.resolveVerification(delivery);
+    return { ...delivery.toObject(), completionVerification };
+  }
+
   async list(filters: DeliveryFilter): Promise<PaginatedResult<IDelivery>> {
     const { filter, page = 1, limit = 10, sort = { createdAt: -1 } } = filters;
 
@@ -304,9 +342,19 @@ export class DeliveryService {
     };
   }
 
-  async update(id: string, input: UpdateDeliveryInput): Promise<IDelivery> {
+  async update(id: string, input: UpdateDeliveryInput & { status?: unknown }): Promise<IDelivery> {
     if (!Types.ObjectId.isValid(id)) {
       throw new AppError('Invalid delivery ID', httpStatus.BAD_REQUEST);
+    }
+
+    // Status is not a plain field update (issue #381): writing it here
+    // would bypass the state machine and the completion proof gate.
+    if (input.status !== undefined) {
+      throw new AppError(
+        'Delivery status cannot be changed through update. Use the status ' +
+          'transition endpoint (PUT /api/v1/deliveries/:id/status).',
+        httpStatus.BAD_REQUEST,
+      );
     }
 
     const delivery = await Delivery.findByIdAndUpdate(
@@ -400,7 +448,8 @@ export class DeliveryService {
   async updateStatus(
     id: string,
     nextStatus: DeliveryStatus,
-    actor: IMilestoneActor = { type: 'system' },
+    actor: StatusTransitionActor = { type: 'system' },
+    options: UpdateStatusOptions = {},
   ): Promise<IDelivery> {
     if (!Types.ObjectId.isValid(id)) {
       throw new AppError('Invalid delivery ID', httpStatus.BAD_REQUEST);
@@ -426,13 +475,73 @@ export class DeliveryService {
       );
     }
 
+    // Fields stamped atomically with the transition (completion proof /
+    // override record, issue #381).
+    let transitionStamp: Record<string, unknown> | undefined;
+
     if (nextStatus === DeliveryStatus.COMPLETED) {
       // Proof of delivery must be on record before a delivery can be marked
       // completed — this is what ultimately unblocks its escrow release.
       await proofOfDeliveryService.assertProofOfDeliveryExists(id);
+
+      // Completion gate (issue #381): a photo alone is not enough — a
+      // verified on-chain handoff proof must exist, unless an
+      // admin/enterprise actor explicitly overrides with a reason.
+      const verification = await completionProofService.resolveVerification(current);
+      const overrideReason = options.overrideReason?.trim();
+
+      if (verification.proof) {
+        transitionStamp = { onChainHandoffProof: verification.proof };
+      } else if (overrideReason) {
+        if (!actor.role || !COMPLETION_OVERRIDE_ROLES.includes(actor.role) || !actor.id) {
+          throw new AppError(
+            'Only an admin or enterprise user may override the completion proof gate.',
+            httpStatus.FORBIDDEN,
+          );
+        }
+        if (overrideReason.length < 3) {
+          throw new AppError(
+            'A completion override requires a meaningful reason.',
+            httpStatus.BAD_REQUEST,
+          );
+        }
+        // Audit first, fail closed: no audit entry, no override completion.
+        await auditService.recordCompletionOverride({
+          deliveryId: id,
+          actorId: actor.id,
+          role: actor.role,
+          reason: overrideReason,
+        });
+        transitionStamp = {
+          completionOverride: {
+            by: actor.id,
+            role: actor.role,
+            reason: overrideReason,
+            at: new Date(),
+          },
+        };
+        logger.warn(
+          `[DeliveryService] Completion proof gate overridden — delivery=${id} ` +
+            `by=${actor.id} role=${actor.role}`,
+        );
+      } else {
+        throw new AppError(
+          'Delivery cannot be completed: no verified on-chain handoff proof exists ' +
+            'for this delivery. Completion requires a processed on-chain ' +
+            'handoff/attestation event, or an explicit admin/enterprise override ' +
+            'with a reason (overrideReason).',
+          httpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
     }
 
-    const updated = await deliveryRepository.transitionStatus(id, current.status, nextStatus);
+    const updated = await deliveryRepository.transitionStatus(
+      id,
+      current.status,
+      nextStatus,
+      undefined,
+      transitionStamp,
+    );
 
     if (!updated) {
       // The conditional update matched nothing, so the status changed between

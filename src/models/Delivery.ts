@@ -42,6 +42,17 @@ export interface IDelivery extends Document {
   estimatedDuration?: number;
   actualDuration?: number;
   proofOfDelivery?: IProofOfDelivery;
+  /**
+   * Verified on-chain handoff proof that gated completion (issue #381),
+   * stamped by the completion transition. Absent until then; live
+   * verification status is resolved by `completionProofService`.
+   */
+  onChainHandoffProof?: IOnChainHandoffProof;
+  /**
+   * Explicit admin/enterprise override that gated completion without an
+   * on-chain proof (issue #381). Always paired with an audit-log entry.
+   */
+  completionOverride?: ICompletionOverride;
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
@@ -111,6 +122,25 @@ export interface IProofOfDelivery {
   };
 }
 
+/** On-chain coordinates of a verified handoff/attestation event (#381). */
+export interface IOnChainHandoffProof {
+  transactionHash: string;
+  ledgerSequence: number;
+  contractId?: string;
+  topic?: string;
+  eventLogId?: string;
+  /** When the indexer finished processing the event. */
+  verifiedAt?: Date;
+}
+
+/** Admin/enterprise completion override with its mandatory reason (#381). */
+export interface ICompletionOverride {
+  by: string;
+  role: string;
+  reason: string;
+  at: Date;
+}
+
 const DeliverySchema = new Schema<IDelivery>(
   {
     deliveryId: { type: String, unique: true, sparse: true },
@@ -151,6 +181,8 @@ const DeliverySchema = new Schema<IDelivery>(
     estimatedDuration: { type: Number },
     actualDuration: { type: Number },
     proofOfDelivery: { type: Schema.Types.Mixed },
+    onChainHandoffProof: { type: Schema.Types.Mixed },
+    completionOverride: { type: Schema.Types.Mixed },
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },

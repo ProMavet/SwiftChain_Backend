@@ -26,10 +26,16 @@ export interface HandoffQrRegenerationInput {
   ttlSeconds: number;
 }
 
+export interface CompletionOverrideAuditInput {
+  deliveryId: string;
+  actorId: string;
+  role: string;
+  reason: string;
+}
+
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
 
-  /**
    * Persist one handoff QR issuance/regeneration audit record (issue #380).
    * Written immediately rather than queued: a regeneration must not report
    * success without its audit trail. Only token hashes are stored, never
@@ -62,18 +68,40 @@ export class AuditService {
     });
   }
 
-  async recordHandoffScan(input: HandoffScanInput): Promise<void> {
-    const targetId =
-      input.deliveryId && Types.ObjectId.isValid(input.deliveryId)
+   * Audit-log an admin/enterprise completion override (issue #381).
+   *
+   * Written synchronously (not queued like handoff scans) and allowed to
+   * throw: the override path fails closed if the audit entry cannot be
+   * recorded, so a delivery is never completed by override off the record.
+   */
+  async recordCompletionOverride(input: CompletionOverrideAuditInput): Promise<void> {
+    await AuditLog.create({
+      action: 'delivery.completion_override',
+      actor: Types.ObjectId.isValid(input.actorId) ? new Types.ObjectId(input.actorId) : null,
+      targetType: 'Delivery',
+      targetId: Types.ObjectId.isValid(input.deliveryId)
         ? new Types.ObjectId(input.deliveryId)
-        : null;
+        : null,
+      description: `Delivery completed by ${input.role} override without verified on-chain handoff proof: ${input.reason}`,
+      meta: {
+        actorId: input.actorId,
+        role: input.role,
+        reason: input.reason,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
+
+  async recordHandoffScan(input: HandoffScanInput): Promise<void> {
+    const targetId = input.deliveryId && Types.ObjectId.isValid(input.deliveryId)
+      ? new Types.ObjectId(input.deliveryId)
+      : null;
 
     this.queue.push({
       action: 'handoff.scan',
-      actor:
-        input.actorId && Types.ObjectId.isValid(input.actorId)
-          ? new Types.ObjectId(input.actorId)
-          : null,
+      actor: input.actorId && Types.ObjectId.isValid(input.actorId)
+        ? new Types.ObjectId(input.actorId)
+        : null,
       targetType: 'Delivery',
       targetId,
       description: `Handoff scan ${input.outcome}`,
@@ -110,11 +138,7 @@ export class AuditService {
     }
 
     const [items, total] = await Promise.all([
-      AuditLog.find(query)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
+      AuditLog.find(query).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       AuditLog.countDocuments(query),
     ]);
 
