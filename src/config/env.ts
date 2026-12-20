@@ -263,7 +263,18 @@ interface EnvConfig {
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
+  /**
+   * HMAC secret for signing PoD payloads when no signing key is set.
+   * The built-in default is for local development only; production boot
+   * fails if it is still in place without a signing key.
+   */
   POD_ATTESTATION_SECRET: string;
+  /**
+   * Stellar secret seed (`S...`) whose Ed25519 key signs PoD payloads.
+   * Preferred over the HMAC secret: third parties verify with the public
+   * key persisted on each proof, no shared secret needed. Optional.
+   */
+  POD_ATTESTATION_SIGNING_KEY?: string;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -538,6 +549,14 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  POD_ATTESTATION_SIGNING_KEY: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .regex(/^S[A-Z2-7]{55}$/, 'must be a Stellar secret seed (S...)')
+      .optional(),
+  ),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -599,6 +618,19 @@ if (env.WEBHOOK_RETRY_BASE_MS > env.WEBHOOK_RETRY_MAX_MS) {
 
 if (env.EVENTLOG_RETRY_BASE_MS > env.EVENTLOG_RETRY_MAX_MS) {
   console.error('❌ EVENTLOG_RETRY_BASE_MS cannot exceed EVENTLOG_RETRY_MAX_MS');
+  process.exit(1);
+}
+
+if (
+  env.NODE_ENV === 'production' &&
+  !env.POD_ATTESTATION_SIGNING_KEY &&
+  env.POD_ATTESTATION_SECRET === 'change_me_in_prod_change_me'
+) {
+  // eslint-disable-next-line no-console
+  console.error(
+    '❌ POD_ATTESTATION_SIGNING_KEY or a non-default POD_ATTESTATION_SECRET ' +
+      'is required in production to sign proof-of-delivery payloads',
+  );
   process.exit(1);
 }
 

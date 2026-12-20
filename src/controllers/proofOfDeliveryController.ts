@@ -68,3 +68,23 @@ export const getProofOfDeliveryHandler = async (
     next(error);
   }
 };
+
+/**
+ * GET /api/v1/deliveries/:id/proof-of-delivery/verify
+ *
+ * Returns the signed proof-of-delivery payload as persisted, with whether
+ * it verifies untampered, so third parties can check the handoff proof
+ * (and re-verify the Ed25519 signature themselves from the public key).
+ */
+export const verifyProofOfDeliveryHandler = async (
+  req: Request<{ id: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const verification = await proofOfDeliveryService.verifyProofOfDelivery(req.params.id);
+    sendSuccess(res, { verification }, 'Proof of delivery verification', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+};

@@ -274,6 +274,27 @@ export const schemas: SchemaMap = {
       sizeBytes: { type: 'integer', example: 204800 },
       uploadedBy: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
       uploadedAt: { type: 'string', format: 'date-time' },
+      contentHash: {
+        type: 'string',
+        description: 'SHA-256 hex digest of the proof photo bytes',
+      },
+      signedPayload: {
+        type: 'object',
+        description:
+          'Canonical swiftchain.pod.v1 payload (delivery, driver, photo hash, ' +
+          'location, timestamp) signed with the attestation key',
+        properties: {
+          payload: { type: 'object' },
+          canonicalPayload: { type: 'string' },
+          signature: { type: 'string' },
+          algorithm: { type: 'string', enum: ['ed25519', 'hmac-sha256'] },
+          publicKey: {
+            type: 'string',
+            description: 'Stellar public key (G...) for Ed25519 verification',
+          },
+          signedAt: { type: 'string', format: 'date-time' },
+        },
+      },
     },
   },
   BulkDeliveryRowError: {

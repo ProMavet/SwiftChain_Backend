@@ -225,6 +225,51 @@ export const paths: swaggerJSDoc.Paths = {
       },
     },
   },
+  '/v1/deliveries/{id}/proof-of-delivery/verify': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'Verify the signed proof-of-delivery payload',
+      description:
+        'Returns the signed canonical payload as persisted and whether it ' +
+        'verifies untampered. Ed25519 payloads can be re-verified by third ' +
+        'parties from the embedded public key.',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        200: {
+          description: 'Verification result',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      verification: {
+                        type: 'object',
+                        properties: {
+                          deliveryId: { type: 'string' },
+                          hasProofOfDelivery: { type: 'boolean' },
+                          verified: { type: 'boolean' },
+                          algorithm: { type: 'string', enum: ['ed25519', 'hmac-sha256'] },
+                          publicKey: { type: 'string' },
+                          signedPayload: { type: 'object', nullable: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
   '/v1/deliveries/fee-estimate': {
     post: {
       tags: ['Deliveries'],

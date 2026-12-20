@@ -101,6 +101,47 @@ export interface IPackage {
   requiresSignature?: boolean;
 }
 
+/**
+ * Canonical proof-of-delivery payload (`swiftchain.pod.v1`).
+ *
+ * The field set and order are part of the signed schema: changing either
+ * requires a new schema version, because verifiers re-canonicalise this
+ * object and compare it byte-for-byte with the persisted canonical string.
+ * `latitude`/`longitude` are both `null` when the upload carried no fix.
+ */
+export interface IProofOfDeliveryPayload {
+  schema: 'swiftchain.pod.v1';
+  /** Delivery reference (the delivery document id). */
+  deliveryId: string;
+  /** User id (string) of the driver who handed over the parcel. */
+  driverId: string;
+  /** SHA-256 hex digest of the proof photo bytes. */
+  photoHash: string;
+  /** Storage key the proof photo can be retrieved by. */
+  photoRef: string;
+  latitude: number | null;
+  longitude: number | null;
+  /** ISO-8601 instant the proof was captured/signed. */
+  timestamp: string;
+}
+
+/** A canonical PoD payload plus the attestation signature over it. */
+export interface ISignedProofOfDeliveryPayload {
+  payload: IProofOfDeliveryPayload;
+  /** Deterministic serialisation of `payload`; the exact bytes signed. */
+  canonicalPayload: string;
+  /** Base64 Ed25519 signature, or hex HMAC-SHA256, per `algorithm`. */
+  signature: string;
+  /**
+   * Absent on records signed before the algorithm was persisted — those
+   * are HMAC-SHA256.
+   */
+  algorithm?: 'ed25519' | 'hmac-sha256';
+  /** Stellar public key (`G...`) of the attestation key; Ed25519 only. */
+  publicKey?: string;
+  signedAt: Date;
+}
+
 /** Image evidence a driver uploads to prove a delivery was completed. */
 export interface IProofOfDelivery {
   /** Backend-specific object key (S3 key or local relative path). */
@@ -114,12 +155,7 @@ export interface IProofOfDelivery {
   uploadedBy: string;
   uploadedAt: Date;
   contentHash: string;
-  signedPayload?: {
-    payload: Record<string, unknown>;
-    canonicalPayload: string;
-    signature: string;
-    signedAt: Date;
-  };
+  signedPayload?: ISignedProofOfDeliveryPayload;
 }
 
 /** On-chain coordinates of a verified handoff/attestation event (#381). */

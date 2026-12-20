@@ -5,6 +5,7 @@ import authenticate from '../middleware/authenticate';
 import {
   uploadProofOfDeliveryHandler,
   getProofOfDeliveryHandler,
+  verifyProofOfDeliveryHandler,
 } from '../controllers/proofOfDeliveryController';
 import { ALLOWED_PROOF_MIME_TYPES } from '../services/proofOfDeliveryService';
 import env from '../config/env';
@@ -48,5 +49,12 @@ router.post('/:id/proof-of-delivery', upload.single('file'), uploadProofOfDelive
  * @access  Authenticated
  */
 router.get('/:id/proof-of-delivery', getProofOfDeliveryHandler);
+
+/**
+ * @route   GET /api/v1/deliveries/:id/proof-of-delivery/verify
+ * @desc    Verify the signed proof-of-delivery payload for a delivery
+ * @access  Authenticated
+ */
+router.get('/:id/proof-of-delivery/verify', verifyProofOfDeliveryHandler);
 
 export default router;
