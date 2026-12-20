@@ -226,7 +226,10 @@ export class DeliveryService {
    * Generates a QR code for secure delivery handoff verification (merged
    * capability from the legacy deliveryService module).
    */
-  generateHandoffQrCode!: (deliveryId: string) => Promise<HandoffQrCodeResult>;
+  generateHandoffQrCode!: (
+    deliveryId: string,
+    options?: GenerateHandoffQrOptions,
+  ) => Promise<HandoffQrCodeResult>;
   async create(input: CreateDeliveryInput): Promise<IDelivery> {
     const existing = await Delivery.findOne({
       trackingNumber: input.trackingNumber,
@@ -581,94 +584,23 @@ export class DeliveryService {
 }
 
 export const deliveryService = new DeliveryService();
-// ─── Handoff QR code (merged from legacy deliveryService.ts) ────────────────
+// ─── Handoff QR code ─────────────────────────────────────────────────────────
 //
-// The legacy `deliveryService.ts` module provided `generateHandoffQrCode`.
-// It was merged here so the canonical `deliveryService` singleton exposes the
-// full delivery surface; the controller and DI container now share one import.
+// QR issuance/regeneration policy (TTL, renewal rules, atomic invalidation,
+// audit) lives in `deliveryQrService.ts` (issue #380). It is attached onto
+// the canonical `deliveryService` singleton via prototype delegation so
+// `deliveryService.generateHandoffQrCode(id)` works without changing
+// controller or DI call sites.
 
-import QRCode from 'qrcode';
-import { generateQrToken, hashQrToken } from '../utils/qrToken';
+import { deliveryQrService } from './deliveryQrService';
+import type { GenerateHandoffQrOptions, HandoffQrCodeResult } from './deliveryQrService';
 
-export interface HandoffQrCodeResult {
-  /** Base64 PNG data URL of the QR code. */
-  qrCode: string;
-  /** Signed verification token (kept out of API responses). */
-  token: string;
-  /** When the token expires. */
-  expiresAt: Date;
-  /** Delivery the QR code belongs to. */
-  deliveryId: string;
-}
+export type { GenerateHandoffQrOptions, HandoffQrCodeResult };
 
-class DeliveryServiceQrExtensions {
-  /**
-   * Generates a QR code for secure delivery handoff verification.
-   * QR encodes delivery ID and a time-limited HMAC-signed token.
-   */
-  async generateHandoffQrCode(deliveryId: string): Promise<HandoffQrCodeResult> {
-    const delivery = await Delivery.findById(deliveryId).lean();
-
-    if (!delivery) {
-      throw new AppError('Delivery not found', httpStatus.NOT_FOUND);
-    }
-
-    const eligibleStatuses: string[] = [DeliveryStatus.IN_PROGRESS];
-    if (!eligibleStatuses.includes(String(delivery.status))) {
-      throw new AppError(
-        `Delivery is not eligible for handoff. Current status: ${delivery.status}`,
-        httpStatus.BAD_REQUEST,
-      );
-    }
-
-    const token = generateQrToken(deliveryId);
-    const ttlSeconds = Number(process.env.QR_TOKEN_TTL_SECONDS ?? '1800');
-    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
-
-    const updated = await Delivery.findOneAndUpdate(
-      { _id: deliveryId, status: DeliveryStatus.IN_PROGRESS },
-      {
-        $set: {
-          handoffTokenHash: hashQrToken(token),
-          handoffTokenExpiresAt: expiresAt,
-          handoffTokenRegeneratedAt: new Date(),
-        },
-      },
-      { new: true, runValidators: true },
-    );
-    if (!updated) {
-      throw new AppError('Delivery handoff state changed during regeneration', httpStatus.CONFLICT);
-    }
-
-    const qrData = JSON.stringify({
-      deliveryId,
-      token,
-      type: 'swiftchain_handoff',
-    });
-
-    const qrCode = await QRCode.toDataURL(qrData, {
-      type: 'image/png',
-      width: 300,
-      margin: 2,
-      color: {
-        dark: '#000000',
-        light: '#FFFFFF',
-      },
-    });
-
-    return { qrCode, token, expiresAt, deliveryId };
-  }
-}
-
-/**
- * Attach the QR/handoff capability onto the canonical `deliveryService`
- * singleton via prototype delegation so `deliveryService.generateHandoffQrCode(id)`
- * works without changing controller call sites.
- */
 DeliveryService.prototype.generateHandoffQrCode = async function (
   this: DeliveryService,
   deliveryId: string,
+  options?: GenerateHandoffQrOptions,
 ): Promise<HandoffQrCodeResult> {
-  const qr = new DeliveryServiceQrExtensions();
-  return qr.generateHandoffQrCode(deliveryId);
+  return deliveryQrService.generateHandoffQrCode(deliveryId, options);
 };

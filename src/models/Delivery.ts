@@ -45,6 +45,10 @@ export interface IDelivery extends Document {
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
+  /** How many times a prior handoff token was invalidated by regeneration (#380). */
+  handoffTokenRegenerationCount?: number;
+  /** Reason recorded for the most recent handoff QR (re)issuance (#380). */
+  handoffTokenLastRegenerationReason?: string;
   handoffTokenUsedAt?: Date;
   isDeleted?: boolean;
   deletedAt?: Date | null;
@@ -150,6 +154,8 @@ const DeliverySchema = new Schema<IDelivery>(
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },
+    handoffTokenRegenerationCount: { type: Number, default: 0, select: false },
+    handoffTokenLastRegenerationReason: { type: String, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },

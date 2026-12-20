@@ -257,6 +257,7 @@ interface EnvConfig {
   ONBOARDING_MAX_PROOF_ATTEMPTS: number;
 
   // ── Handoff QR security ────────────────────────────────────────────────────
+  /** Handoff QR token lifetime in seconds (1–86400). Default: 1800 (#380) */
   QR_TOKEN_TTL_SECONDS: number;
   QR_TOKEN_SECRET: string;
 
