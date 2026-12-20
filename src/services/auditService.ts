@@ -36,6 +36,7 @@ export interface CompletionOverrideAuditInput {
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
 
+  /**
    * Persist one handoff QR issuance/regeneration audit record (issue #380).
    * Written immediately rather than queued: a regeneration must not report
    * success without its audit trail. Only token hashes are stored, never
@@ -68,6 +69,7 @@ export class AuditService {
     });
   }
 
+  /**
    * Audit-log an admin/enterprise completion override (issue #381).
    *
    * Written synchronously (not queued like handoff scans) and allowed to
