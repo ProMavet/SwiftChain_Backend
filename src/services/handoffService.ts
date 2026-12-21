@@ -64,7 +64,8 @@ export class HandoffService {
         status: DeliveryStatus.IN_PROGRESS,
         handoffTokenHash: hashQrToken(token),
         handoffTokenExpiresAt: { $gt: new Date() },
-        handoffTokenUsedAt: { $exists: false },
+        // #380: regeneration may clear usedAt to null as well as unset it.
+        $or: [{ handoffTokenUsedAt: { $exists: false } }, { handoffTokenUsedAt: null }],
       },
       { $set: { handoffTokenUsedAt: new Date() } },
       { new: true, runValidators: true },

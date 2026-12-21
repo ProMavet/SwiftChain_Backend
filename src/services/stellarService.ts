@@ -16,12 +16,12 @@ import { IDelivery } from '../models/Delivery';
 import AppError from '../utils/AppError';
 import logger from '../config/logger';
 import env from '../config/env';
-import {
-  withRetry,
-  OperationTimeoutError,
-  sleep,
-  type AttemptFailureKind,
-} from '../utils/rpcRetry';
+import { withRetry, OperationTimeoutError, sleep, isTransientRpcError } from '../utils/rpcRetry';
+
+// Re-exported for existing callers/tests; the classifier itself lives in
+// utils/rpcRetry so services outside the Stellar submission path can reuse it
+// without importing this module (which would create an import cycle).
+export { isTransientRpcError };
 
 // ─── Public types ──────────────────────────────────────────────────────────────
 
@@ -69,94 +69,6 @@ function extractMessage(error: unknown): string {
     return String((error as { message: unknown }).message);
   }
   return String(error);
-}
-
-/**
- * Node-level socket error codes that mean "the request never got a reply",
- * as opposed to "the node answered and said no".
- */
-const TRANSIENT_ERROR_CODES = new Set([
-  'ECONNRESET',
-  'ECONNREFUSED',
-  'ECONNABORTED',
-  'ETIMEDOUT',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'EPIPE',
-  'ERR_SOCKET_CONNECTION_TIMEOUT',
-]);
-
-/**
- * HTTP statuses worth retrying: the node is rate-limiting us, is briefly
- * unavailable, or a proxy in front of it failed. A 4xx other than 429 means
- * the request itself is wrong and will fail identically on every retry.
- */
-const TRANSIENT_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
-
-/** Extract an HTTP status code from the various shapes the SDK surfaces. */
-function extractStatusCode(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-
-  const candidate = error as {
-    status?: unknown;
-    statusCode?: unknown;
-    response?: { status?: unknown };
-  };
-
-  for (const value of [candidate.status, candidate.statusCode, candidate.response?.status]) {
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-  }
-  return undefined;
-}
-
-/**
- * Decide whether an RPC failure is transient and therefore worth retrying.
- *
- * Retried:
- *   - per-attempt timeouts,
- *   - socket-level failures (connection reset, DNS hiccup, unreachable host),
- *   - HTTP 408/425/429 and 5xx.
- *
- * Not retried:
- *   - anything else, notably 4xx responses and malformed-request errors,
- *     which are deterministic — retrying only adds latency before the same
- *     failure, and for a submission it risks duplicating work.
- *
- * @param error - The thrown value.
- * @param kind  - Whether the attempt timed out or rejected.
- * @returns `true` when another attempt could plausibly succeed.
- */
-export function isTransientRpcError(error: unknown, kind: AttemptFailureKind = 'error'): boolean {
-  if (kind === 'timeout' || error instanceof OperationTimeoutError) return true;
-
-  const status = extractStatusCode(error);
-  if (status !== undefined) return TRANSIENT_HTTP_STATUSES.has(status);
-
-  const code = (error as { code?: unknown })?.code;
-  if (typeof code === 'string' && TRANSIENT_ERROR_CODES.has(code)) return true;
-
-  const message = extractMessage(error).toLowerCase();
-
-  // A bad sequence number is handled by its own dedicated retry path, which
-  // rebuilds the envelope. Retrying the identical XDR here would always fail.
-  if (message.includes('tx_bad_seq') || message.includes('txbadseq')) return false;
-
-  return (
-    message.includes('timeout') ||
-    message.includes('timed out') ||
-    message.includes('socket hang up') ||
-    message.includes('network error') ||
-    message.includes('econnreset') ||
-    message.includes('econnrefused') ||
-    message.includes('enotfound') ||
-    message.includes('eai_again') ||
-    message.includes('service unavailable') ||
-    message.includes('bad gateway') ||
-    message.includes('gateway timeout') ||
-    message.includes('too many requests')
-  );
 }
 
 /** Response variant accepted by {@link isBadSeqError} (parsed or raw). */

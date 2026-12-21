@@ -139,13 +139,16 @@ export class DeliveryRepository extends BaseRepository<IDelivery> {
     from: DeliveryStatus | DeliveryStatus[],
     to: DeliveryStatus,
     options?: WriteOptions,
+    /** Extra fields stamped atomically with the transition (e.g. the
+     *  completion proof/override record, issue #381). */
+    extraSet?: Record<string, unknown>,
   ): Promise<IDelivery | null> {
     if (!this.isValidId(id)) return null;
 
     const expected = Array.isArray(from) ? from : [from];
     return this.updateOne(
       { _id: id, status: { $in: expected } } as FilterQuery<IDelivery>,
-      { $set: { status: to } },
+      { $set: { status: to, ...extraSet } },
       options,
     );
   }

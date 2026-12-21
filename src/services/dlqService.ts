@@ -66,6 +66,18 @@ export class DlqService {
         return retried;
       }
 
+      // Proof-of-delivery attestations are submitted through an injected RPC
+      // client (ProofOfDeliveryService.submitAttestation), which this generic
+      // retry path does not hold. Refuse explicitly — and keep the entry
+      // pending — rather than replaying the attestation payload as an
+      // escrow-lock submission below.
+      if (entry.payload?.type === 'proof_of_delivery_attestation') {
+        throw new Error(
+          'Proof-of-delivery attestation entries cannot be replayed from the DLQ; ' +
+            'resubmit via ProofOfDeliveryService.submitAttestation with an attestation RPC client.',
+        );
+      }
+
       // Dynamic import to break circular dependency with stellarService
       const { stellarService } = await import('./stellarService');
 

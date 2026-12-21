@@ -13,7 +13,7 @@ import { sendSuccess, sendError } from '../utils/responseWrapper';
 import { resolveQueryOptions, buildPaginationMeta } from '../middlewares/queryMiddleware';
 
 interface AuthenticatedRequest extends Request {
-  user?: { id: string };
+  user?: { id?: string; _id?: unknown; userId?: string };
 }
 
 export class DeliveryController {
@@ -41,7 +41,9 @@ export class DeliveryController {
 
   async getById(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const delivery = await deliveryService.getById(req.params.id);
+      // Detail includes completionVerification (issue #381) so callers can
+      // see whether/why completion is blocked.
+      const delivery = await deliveryService.getDetail(req.params.id);
       sendSuccess(res, delivery, 'Delivery retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
@@ -100,8 +102,9 @@ export class DeliveryController {
 
   async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      // No `status`: status changes go through the state-machine endpoint
+      // only (issue #381) — the service rejects a status field here.
       const input: UpdateDeliveryInput = {
-        status: req.body.status,
         driver: req.body.driver,
         estimatedDistance: req.body.estimatedDistance,
         estimatedDuration: req.body.estimatedDuration,
@@ -186,10 +189,14 @@ export class DeliveryController {
   }
 
   /**
-   * GET /api/v1/deliveries/:id/qrcode
+   * GET  /api/v1/deliveries/:id/qrcode            (?reason=...)
+   * POST /api/v1/deliveries/:id/qrcode/regenerate ({ reason })
    *
    * Generates a QR code for secure delivery handoff verification.
-   * QR encodes delivery ID and a time-limited HMAC-signed token.
+   * QR encodes delivery ID and a time-limited HMAC-signed token
+   * (QR_TOKEN_TTL_SECONDS). Regenerating before verification atomically
+   * invalidates the prior token; after verification it is rejected (409).
+   * Every (re)issuance is audit-logged with its reason (issue #380).
    *
    * @requires Authentication — only authorized parties can generate
    * @param id - Delivery MongoDB document ID
@@ -198,8 +205,16 @@ export class DeliveryController {
   async generateHandoffQrCode(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
+      const reason =
+        typeof req.body?.reason === 'string'
+          ? req.body.reason
+          : typeof req.query.reason === 'string'
+            ? req.query.reason
+            : undefined;
+      const user = (req as AuthenticatedRequest).user;
+      const actorId = user?.id ?? user?.userId ?? (user?._id ? String(user._id) : undefined);
 
-      const result = await deliveryService.generateHandoffQrCode(id);
+      const result = await deliveryService.generateHandoffQrCode(id, { reason, actorId });
 
       sendSuccess(
         res,
@@ -207,6 +222,9 @@ export class DeliveryController {
           deliveryId: result.deliveryId,
           qrCode: result.qrCode, // base64 PNG data URL
           expiresAt: result.expiresAt,
+          ttlSeconds: result.ttlSeconds,
+          regenerated: result.regenerated,
+          reason: result.reason,
           // token NOT returned in response (security)
         },
         'QR code generated successfully',

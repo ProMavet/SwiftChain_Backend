@@ -5,6 +5,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { Express } from 'express';
 
 import Delivery, { DeliveryStatus } from '../../src/models/Delivery';
+import EventLog from '../../src/models/EventLog';
+import EventCorrelation from '../../src/models/EventCorrelation';
 import User from '../../src/models/User';
 
 /**
@@ -217,6 +219,28 @@ describe('Delivery status-transition flow: authenticated driver walks a delivery
             },
           },
         );
+        // Completion also requires a verified on-chain handoff proof
+        // (issue #381): seed a processed indexer event for the delivery.
+        const transactionHash = `tx-${new mongoose.Types.ObjectId().toHexString()}`;
+        const log = await EventLog.create({
+          eventType: 'delivery',
+          transactionHash,
+          ledgerSequence: 100,
+          contractId: 'CCONTRACT381',
+          eventData: {},
+          status: 'processed',
+          processedAt: new Date(),
+        });
+        await EventCorrelation.create({
+          contractId: 'CCONTRACT381',
+          transactionHash,
+          ledgerSequence: 100,
+          eventType: 'delivery',
+          eventLogId: log._id,
+          topic: 'handoff_verified',
+          entityType: 'delivery',
+          entityId: currentId,
+        });
       }
       const res = await request(app)
         .put(`/api/v1/deliveries/${currentId}/status`)

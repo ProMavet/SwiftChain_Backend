@@ -64,7 +64,8 @@ export const updateDeliverySchema = z
     deliveryFee: z.number().nonnegative().optional(),
     escrowAmount: z.number().nonnegative().optional(),
     notes: z.string().optional(),
-    status: z.enum(['pending', 'assigned', 'in_transit', 'delivered', 'cancelled']).optional(),
+    // No `status` (issue #381): generic update must not bypass the status
+    // state machine / completion proof gate. Use PUT /deliveries/:id/status.
   })
   .refine((data) => Object.keys(data).length > 0, { message: 'Request body must not be empty' });
 
@@ -75,6 +76,10 @@ export const updateDeliverySchema = z
  */
 export const updateDeliveryStatusSchema = z.object({
   status: z.enum(['pending', 'funded', 'assigned', 'in_progress', 'completed', 'cancelled']),
+  // Admin/enterprise completion override (issue #381): reason is required
+  // by the service when completing without verified on-chain proof.
+  overrideReason: z.string().trim().min(3).max(500).optional(),
+  completionOverrideReason: z.string().trim().min(3).max(500).optional(),
 });
 
 export const assignDriverSchema = z.object({

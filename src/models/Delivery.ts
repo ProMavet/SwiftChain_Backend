@@ -42,10 +42,25 @@ export interface IDelivery extends Document {
   estimatedDuration?: number;
   actualDuration?: number;
   proofOfDelivery?: IProofOfDelivery;
+  /**
+   * Verified on-chain handoff proof that gated completion (issue #381),
+   * stamped by the completion transition. Absent until then; live
+   * verification status is resolved by `completionProofService`.
+   */
+  onChainHandoffProof?: IOnChainHandoffProof;
+  /**
+   * Explicit admin/enterprise override that gated completion without an
+   * on-chain proof (issue #381). Always paired with an audit-log entry.
+   */
+  completionOverride?: ICompletionOverride;
   proofShareCount?: number;
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
+  /** How many times a prior handoff token was invalidated by regeneration (#380). */
+  handoffTokenRegenerationCount?: number;
+  /** Reason recorded for the most recent handoff QR (re)issuance (#380). */
+  handoffTokenLastRegenerationReason?: string;
   handoffTokenUsedAt?: Date;
   isDeleted?: boolean;
   deletedAt?: Date | null;
@@ -87,6 +102,47 @@ export interface IPackage {
   requiresSignature?: boolean;
 }
 
+/**
+ * Canonical proof-of-delivery payload (`swiftchain.pod.v1`).
+ *
+ * The field set and order are part of the signed schema: changing either
+ * requires a new schema version, because verifiers re-canonicalise this
+ * object and compare it byte-for-byte with the persisted canonical string.
+ * `latitude`/`longitude` are both `null` when the upload carried no fix.
+ */
+export interface IProofOfDeliveryPayload {
+  schema: 'swiftchain.pod.v1';
+  /** Delivery reference (the delivery document id). */
+  deliveryId: string;
+  /** User id (string) of the driver who handed over the parcel. */
+  driverId: string;
+  /** SHA-256 hex digest of the proof photo bytes. */
+  photoHash: string;
+  /** Storage key the proof photo can be retrieved by. */
+  photoRef: string;
+  latitude: number | null;
+  longitude: number | null;
+  /** ISO-8601 instant the proof was captured/signed. */
+  timestamp: string;
+}
+
+/** A canonical PoD payload plus the attestation signature over it. */
+export interface ISignedProofOfDeliveryPayload {
+  payload: IProofOfDeliveryPayload;
+  /** Deterministic serialisation of `payload`; the exact bytes signed. */
+  canonicalPayload: string;
+  /** Base64 Ed25519 signature, or hex HMAC-SHA256, per `algorithm`. */
+  signature: string;
+  /**
+   * Absent on records signed before the algorithm was persisted — those
+   * are HMAC-SHA256.
+   */
+  algorithm?: 'ed25519' | 'hmac-sha256';
+  /** Stellar public key (`G...`) of the attestation key; Ed25519 only. */
+  publicKey?: string;
+  signedAt: Date;
+}
+
 /** Image evidence a driver uploads to prove a delivery was completed. */
 export interface IProofOfDelivery {
   /** Backend-specific object key (S3 key or local relative path). */
@@ -100,12 +156,26 @@ export interface IProofOfDelivery {
   uploadedBy: string;
   uploadedAt: Date;
   contentHash: string;
-  signedPayload?: {
-    payload: Record<string, unknown>;
-    canonicalPayload: string;
-    signature: string;
-    signedAt: Date;
-  };
+  signedPayload?: ISignedProofOfDeliveryPayload;
+}
+
+/** On-chain coordinates of a verified handoff/attestation event (#381). */
+export interface IOnChainHandoffProof {
+  transactionHash: string;
+  ledgerSequence: number;
+  contractId?: string;
+  topic?: string;
+  eventLogId?: string;
+  /** When the indexer finished processing the event. */
+  verifiedAt?: Date;
+}
+
+/** Admin/enterprise completion override with its mandatory reason (#381). */
+export interface ICompletionOverride {
+  by: string;
+  role: string;
+  reason: string;
+  at: Date;
 }
 
 const DeliverySchema = new Schema<IDelivery>(
@@ -148,10 +218,14 @@ const DeliverySchema = new Schema<IDelivery>(
     estimatedDuration: { type: Number },
     actualDuration: { type: Number },
     proofOfDelivery: { type: Schema.Types.Mixed },
+    onChainHandoffProof: { type: Schema.Types.Mixed },
+    completionOverride: { type: Schema.Types.Mixed },
     proofShareCount: { type: Number, default: 0, min: 0 },
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },
+    handoffTokenRegenerationCount: { type: Number, default: 0, select: false },
+    handoffTokenLastRegenerationReason: { type: String, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },

@@ -8,6 +8,7 @@
 
 import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
+import { Keypair } from '@stellar/stellar-sdk';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { StatusCodes } from 'http-status-codes';
 import Delivery, { DeliveryStatus } from '../src/models/Delivery';
@@ -16,6 +17,9 @@ import env from '../src/config/env';
 import {
   ProofOfDeliveryService,
   UploadProofOfDeliveryInput,
+  buildPodPayload,
+  canonicalizePodPayload,
+  verifySignedPodPayload,
 } from '../src/services/proofOfDeliveryService';
 
 const mockUpload = jest.fn();
@@ -82,6 +86,8 @@ const uploadInput = (
     mimeType: string;
     sizeBytes: number;
     originalName: string;
+    latitude: number;
+    longitude: number;
   }> = {},
 ): UploadProofOfDeliveryInput => ({
   deliveryId,
@@ -90,6 +96,8 @@ const uploadInput = (
   mimeType: overrides.mimeType ?? 'image/jpeg',
   buffer: Buffer.from('image-bytes'),
   sizeBytes: overrides.sizeBytes ?? 1024,
+  latitude: overrides.latitude,
+  longitude: overrides.longitude,
 });
 
 /** Assert that a promise rejects with an AppError carrying the given status. */
@@ -353,6 +361,268 @@ describe('ProofOfDeliveryService', () => {
         service.assertProofOfDeliveryExists('not-valid'),
         StatusCodes.BAD_REQUEST,
       );
+    });
+  });
+
+  describe('signed payload', () => {
+    it('persists a canonical signed payload binding delivery, driver, photo, location and time', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await service.uploadProofOfDelivery(
+        uploadInput(delivery.id, { latitude: 6.5244, longitude: 3.3792 }),
+      );
+
+      const proof = await service.getProofOfDelivery(delivery.id);
+      const photoHash = crypto.createHash('sha256').update('image-bytes').digest('hex');
+      expect(proof?.contentHash).toBe(photoHash);
+      expect(proof?.signedPayload?.algorithm).toBe('hmac-sha256');
+      expect(proof?.signedPayload?.payload).toEqual({
+        schema: 'swiftchain.pod.v1',
+        deliveryId: delivery.id,
+        driverId: 'driver-1',
+        photoHash,
+        photoRef: `proof-of-delivery/${delivery.id}/photo.jpg`,
+        latitude: 6.5244,
+        longitude: 3.3792,
+        timestamp: proof?.signedPayload?.payload.timestamp,
+      });
+      expect(proof?.signedPayload?.canonicalPayload).toBe(
+        canonicalizePodPayload(proof!.signedPayload!.payload),
+      );
+      expect(service.verifySignedPayload(proof!, delivery.id)).toBe(true);
+      expect(
+        verifySignedPodPayload(proof!.signedPayload, {
+          hmacSecret: env.POD_ATTESTATION_SECRET,
+        }),
+      ).toBe(true);
+      expect(
+        verifySignedPodPayload(proof!.signedPayload, { hmacSecret: 'a-different-secret-value' }),
+      ).toBe(false);
+    });
+
+    it('signs null coordinates when the upload carries no location fix', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+
+      const proof = await service.getProofOfDelivery(delivery.id);
+      expect(proof?.signedPayload?.payload.latitude).toBeNull();
+      expect(proof?.signedPayload?.payload.longitude).toBeNull();
+      expect(service.verifySignedPayload(proof!, delivery.id)).toBe(true);
+    });
+
+    it('keeps the v1 payload schema and canonical form stable', () => {
+      const payload = buildPodPayload({
+        deliveryId: 'delivery-123',
+        driverId: 'driver-9',
+        photoHash: 'a'.repeat(64),
+        photoRef: 'proof-of-delivery/delivery-123/photo.jpg',
+        latitude: 6.5244,
+        longitude: 3.3792,
+        timestamp: new Date('2026-12-20T05:40:42.000Z'),
+      });
+
+      expect(Object.keys(payload)).toEqual([
+        'schema',
+        'deliveryId',
+        'driverId',
+        'photoHash',
+        'photoRef',
+        'latitude',
+        'longitude',
+        'timestamp',
+      ]);
+      expect(canonicalizePodPayload(payload)).toBe(
+        '{"schema":"swiftchain.pod.v1","deliveryId":"delivery-123","driverId":"driver-9",' +
+          `"photoHash":"${'a'.repeat(64)}","photoRef":"proof-of-delivery/delivery-123/photo.jpg",` +
+          '"latitude":6.5244,"longitude":3.3792,"timestamp":"2026-12-20T05:40:42.000Z"}',
+      );
+    });
+
+    it('detects tampering with the payload, canonical string, signature or proof record', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await service.uploadProofOfDelivery(
+        uploadInput(delivery.id, { latitude: 6.5244, longitude: 3.3792 }),
+      );
+      const proof = await service.getProofOfDelivery(delivery.id);
+      // Round-trip through JSON the way a third party receiving the API
+      // response would hold it.
+      const clone = (): NonNullable<typeof proof> =>
+        JSON.parse(JSON.stringify(proof)) as NonNullable<typeof proof>;
+      expect(service.verifySignedPayload(clone(), delivery.id)).toBe(true);
+
+      const tamperings: Array<(candidate: NonNullable<typeof proof>) => void> = [
+        // Payload object edited, canonical string and signature untouched:
+        // the pre-existing verifier missed this.
+        (c): void => {
+          c.signedPayload!.payload.photoHash = 'b'.repeat(64);
+        },
+        (c): void => {
+          c.signedPayload!.payload.latitude = 0;
+        },
+        (c): void => {
+          c.signedPayload!.payload.driverId = 'driver-2';
+        },
+        (c): void => {
+          c.signedPayload!.payload.timestamp = '2026-01-01T00:00:00.000Z';
+        },
+        (c): void => {
+          c.signedPayload!.canonicalPayload = c.signedPayload!.canonicalPayload.replace(
+            'driver-1',
+            'driver-2',
+          );
+        },
+        (c): void => {
+          c.signedPayload!.signature = '0'.repeat(64);
+        },
+        // Proof record swapped around an untouched signed payload.
+        (c): void => {
+          c.contentHash = 'c'.repeat(64);
+        },
+        (c): void => {
+          c.storageKey = 'proof-of-delivery/other/photo.jpg';
+        },
+        (c): void => {
+          c.uploadedBy = 'driver-2';
+        },
+      ];
+      for (const tamper of tamperings) {
+        const candidate = clone();
+        tamper(candidate);
+        expect(service.verifySignedPayload(candidate, delivery.id)).toBe(false);
+      }
+
+      // A genuine proof for another delivery does not verify for this one.
+      expect(service.verifySignedPayload(clone(), new Types.ObjectId().toHexString())).toBe(false);
+    });
+
+    it('signs with Ed25519 when an attestation signing key is configured', async () => {
+      const attestationKey = Keypair.random();
+      const signingService = new ProofOfDeliveryService({
+        signingKey: attestationKey.secret(),
+      });
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await signingService.uploadProofOfDelivery(
+        uploadInput(delivery.id, { latitude: 6.5244, longitude: 3.3792 }),
+      );
+
+      const proof = await signingService.getProofOfDelivery(delivery.id);
+      expect(proof?.signedPayload?.algorithm).toBe('ed25519');
+      expect(proof?.signedPayload?.publicKey).toBe(attestationKey.publicKey());
+      // Third parties verify from the public key alone, no secret involved.
+      expect(
+        verifySignedPodPayload(proof!.signedPayload, {
+          expectedPublicKey: attestationKey.publicKey(),
+        }),
+      ).toBe(true);
+      expect(
+        verifySignedPodPayload(proof!.signedPayload, {
+          expectedPublicKey: Keypair.random().publicKey(),
+        }),
+      ).toBe(false);
+      expect(signingService.verifySignedPayload(proof!, delivery.id)).toBe(true);
+
+      // A payload re-signed with an attacker's key does not verify against
+      // the configured attestation key, even with their public key embedded.
+      const otherService = new ProofOfDeliveryService({
+        signingKey: Keypair.random().secret(),
+      });
+      expect(otherService.verifySignedPayload(proof!, delivery.id)).toBe(false);
+
+      const tampered = JSON.parse(JSON.stringify(proof)) as NonNullable<typeof proof>;
+      tampered.signedPayload!.payload.longitude = 0;
+      expect(
+        verifySignedPodPayload(tampered.signedPayload, {
+          expectedPublicKey: attestationKey.publicKey(),
+        }),
+      ).toBe(false);
+    });
+
+    it('fails closed with 503 when the attestation signing key is invalid', async () => {
+      const brokenService = new ProofOfDeliveryService({ signingKey: 'not-a-stellar-secret' });
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await expectAppError(
+        brokenService.uploadProofOfDelivery(uploadInput(delivery.id)),
+        StatusCodes.SERVICE_UNAVAILABLE,
+      );
+      expect(mockUpload).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ latitude: 91, longitude: 3.3792 }],
+      [{ latitude: -91, longitude: 3.3792 }],
+      [{ latitude: 6.5244, longitude: 181 }],
+      [{ latitude: 6.5244, longitude: -181 }],
+      [{ latitude: Number.NaN, longitude: 3.3792 }],
+      [{ latitude: 6.5244 }],
+      [{ longitude: 3.3792 }],
+    ])('rejects invalid location %o with 400 before storing the image', async (location) => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await expectAppError(
+        service.uploadProofOfDelivery(uploadInput(delivery.id, location)),
+        StatusCodes.BAD_REQUEST,
+      );
+      expect(mockUpload).not.toHaveBeenCalled();
+    });
+
+    it('exposes a verification view for third parties', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+
+      await expect(service.verifyProofOfDelivery(delivery.id)).resolves.toMatchObject({
+        deliveryId: delivery.id,
+        hasProofOfDelivery: false,
+        verified: false,
+        signedPayload: null,
+      });
+
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+      const verification = await service.verifyProofOfDelivery(delivery.id);
+      expect(verification.hasProofOfDelivery).toBe(true);
+      expect(verification.verified).toBe(true);
+      expect(verification.algorithm).toBe('hmac-sha256');
+      expect(verification.signedPayload?.payload.deliveryId).toBe(delivery.id);
+    });
+  });
+
+  describe('assertProofOfDeliveryExists (signed payload gate)', () => {
+    it('throws 422 when the persisted signed payload has been tampered with', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+      await Delivery.updateOne(
+        { _id: delivery.id },
+        { $set: { 'proofOfDelivery.signedPayload.payload.driverId': 'driver-2' } },
+      );
+
+      await expectAppError(
+        service.assertProofOfDeliveryExists(delivery.id),
+        StatusCodes.UNPROCESSABLE_ENTITY,
+      );
+    });
+
+    it('still passes a legacy proof recorded before signed payloads existed', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await Delivery.updateOne(
+        { _id: delivery.id },
+        {
+          $set: {
+            proofOfDelivery: {
+              storageKey: `proofs/${delivery.id}.jpg`,
+              imageUrl: `https://cdn.example.com/proofs/${delivery.id}.jpg`,
+              storageDriver: 'local',
+              mimeType: 'image/jpeg',
+              sizeBytes: 1024,
+              uploadedBy: 'driver-1',
+              uploadedAt: new Date(),
+              contentHash: 'd'.repeat(64),
+            },
+          },
+        },
+      );
+
+      await expect(service.assertProofOfDeliveryExists(delivery.id)).resolves.toBeUndefined();
     });
   });
 });
